@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useMemo, useEffect, useRef } from "react";
 
 const ACCENT = "#0EA5E9";
 const BG = "#0F172A";
@@ -51,6 +51,25 @@ function parseFeedHTML(html) {
   });
 
   return entries;
+}
+
+function cleanActor(actor) {
+  return (
+    actor
+      ?.replace(/^\|?\s*/, "")
+      .replace(/\|/g, "")
+      .trim() || ""
+  );
+}
+
+function cleanEventType(eventType) {
+  return eventType?.replace(/^\|?\s*/, "").trim() || "";
+}
+
+// Label used to group a message: the actor name, or when the actor is null
+// (e.g. inbound Web/Email) fall back to the event type.
+function entryLabel(e) {
+  return cleanActor(e.actor) || cleanEventType(e.eventType);
 }
 
 function EventIcon({ type }) {
@@ -239,6 +258,62 @@ export default function App() {
   const [error, setError] = useState("");
   const [step, setStep] = useState("input"); // input | parsed
   const [copied, setCopied] = useState(false);
+  const [selectedActors, setSelectedActors] = useState([]);
+  const [actorMenuOpen, setActorMenuOpen] = useState(false);
+  const actorMenuRef = useRef(null);
+
+  // Unique labels across message entries (is_message === true). The label is
+  // the actor name, or the event type when the actor is null.
+  const actors = useMemo(() => {
+    const seen = new Set();
+    entries.forEach((e) => {
+      if (!e.isMessage) return;
+      const label = entryLabel(e);
+      if (label) seen.add(label);
+    });
+    return Array.from(seen);
+  }, [entries]);
+
+  // Whenever the parsed feed changes, select every actor by default
+  useEffect(() => {
+    setSelectedActors(actors);
+  }, [actors]);
+
+  // Close the dropdown when clicking outside of it
+  useEffect(() => {
+    if (!actorMenuOpen) return;
+    const handler = (e) => {
+      if (actorMenuRef.current && !actorMenuRef.current.contains(e.target)) {
+        setActorMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, [actorMenuOpen]);
+
+  const allActorsSelected =
+    actors.length > 0 && selectedActors.length === actors.length;
+
+  const toggleActor = useCallback(
+    (actor) => {
+      setSelectedActors((prev) => {
+        if (prev.includes(actor)) {
+          // Enforce a minimum of 1 selected actor
+          if (prev.length === 1) return prev;
+          return prev.filter((a) => a !== actor);
+        }
+        return [...prev, actor];
+      });
+    },
+    [],
+  );
+
+  const toggleSelectAll = useCallback(() => {
+    // Deselecting all would break the min-1 rule, so keep the first actor
+    setSelectedActors((prev) =>
+      prev.length === actors.length ? actors.slice(0, 1) : actors,
+    );
+  }, [actors]);
 
   const handleParse = useCallback(() => {
     if (!htmlInput.trim()) return;
@@ -315,18 +390,19 @@ export default function App() {
   }, [entries]);
 
   const downloadJson = useCallback(() => {
+    const selected = entries.filter(
+      (e) => e.isMessage && selectedActors.includes(entryLabel(e)),
+    );
     const payload = {
       exported_at: new Date().toISOString(),
-      total_entries: entries.length,
-      entries: entries.map((e, i) => ({
+      actors: selectedActors,
+      total_entries: selected.length,
+      entries: selected.map((e, i) => ({
         index: i + 1,
         timestamp: e.timestamp,
-        event_type: e.eventType?.replace(/^\|?\s*/, "") || null,
-        actor:
-          e.actor
-            ?.replace(/^\|?\s*/, "")
-            .replace(/\|/g, "")
-            .trim() || null,
+        event_type: cleanEventType(e.eventType) || null,
+        // Fall back to the event type when the actor is null
+        actor: entryLabel(e) || null,
         is_message: e.isMessage,
         is_agent: e.isAgent,
         is_public: e.isPublic,
@@ -342,7 +418,7 @@ export default function App() {
     a.download = "sf-feed.json";
     a.click();
     URL.revokeObjectURL(url);
-  }, [entries]);
+  }, [entries, selectedActors]);
 
   return (
     <div
@@ -563,6 +639,115 @@ export default function App() {
                 >
                   ⬇ TXT
                 </button>
+                {actors.length > 0 && (
+                  <div
+                    ref={actorMenuRef}
+                    style={{ position: "relative" }}
+                  >
+                    <button
+                      onClick={() => setActorMenuOpen((v) => !v)}
+                      style={{
+                        background: actorMenuOpen ? "#1E3A5F" : "none",
+                        border: `1px solid ${actorMenuOpen ? ACCENT : BORDER}`,
+                        color: actorMenuOpen ? "#93C5FD" : MUTED,
+                        borderRadius: "6px",
+                        padding: "6px 12px",
+                        fontSize: "12px",
+                        cursor: "pointer",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "5px",
+                        transition: "all 0.2s",
+                      }}
+                    >
+                      👤 Actors ({selectedActors.length}/{actors.length}){" "}
+                      {actorMenuOpen ? "▲" : "▼"}
+                    </button>
+                    {actorMenuOpen && (
+                      <div
+                        style={{
+                          position: "absolute",
+                          top: "calc(100% + 6px)",
+                          right: 0,
+                          zIndex: 10,
+                          background: CARD,
+                          border: `1px solid ${BORDER}`,
+                          borderRadius: "8px",
+                          boxShadow: "0 8px 24px rgba(0,0,0,0.4)",
+                          padding: "6px",
+                          minWidth: "220px",
+                          maxHeight: "260px",
+                          overflowY: "auto",
+                        }}
+                      >
+                        <label
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: "8px",
+                            padding: "7px 8px",
+                            borderRadius: "6px",
+                            cursor: "pointer",
+                            fontSize: "12px",
+                            fontWeight: 600,
+                            color: TEXT,
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={allActorsSelected}
+                            onChange={toggleSelectAll}
+                            style={{ accentColor: ACCENT, cursor: "pointer" }}
+                          />
+                          Select all
+                        </label>
+                        <div
+                          style={{
+                            height: "1px",
+                            background: BORDER,
+                            margin: "4px 0",
+                          }}
+                        />
+                        {actors.map((actor) => {
+                          const checked = selectedActors.includes(actor);
+                          const isLast = checked && selectedActors.length === 1;
+                          return (
+                            <label
+                              key={actor}
+                              title={
+                                isLast
+                                  ? "At least one actor must stay selected"
+                                  : undefined
+                              }
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: "8px",
+                                padding: "7px 8px",
+                                borderRadius: "6px",
+                                cursor: isLast ? "not-allowed" : "pointer",
+                                fontSize: "12px",
+                                color: TEXT,
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={isLast}
+                                onChange={() => toggleActor(actor)}
+                                style={{
+                                  accentColor: ACCENT,
+                                  cursor: isLast ? "not-allowed" : "pointer",
+                                }}
+                              />
+                              {actor}
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <button
                   onClick={downloadJson}
                   style={{
